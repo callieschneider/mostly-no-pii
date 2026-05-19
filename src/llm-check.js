@@ -145,6 +145,11 @@ export function buildPiiAuditPrompt(originalText, inventory, opts = {}) {
     ? opts.labels
     : DEFAULT_LABELS;
   const minConfidence = opts.minConfidence ?? 0.6;
+  const maxTextChars = opts.maxTextChars ?? 1600;
+  const textForPrompt =
+    originalText.length > maxTextChars
+      ? originalText.slice(0, maxTextChars) + '\n...[truncated for browser audit]'
+      : originalText;
 
   // Pre-format the findings list compactly: "1. EMAIL=marcus@acme.com"
   const findings = inventory
@@ -152,48 +157,19 @@ export function buildPiiAuditPrompt(originalText, inventory, opts = {}) {
     .join('\n') || '(none)';
 
   const system = [
-    'You audit the output of a PII redaction system.',
-    `Recognized labels: ${labels.join(', ')}.`,
-    '',
-    'INPUT',
-    '- ORIGINAL TEXT (PII still visible).',
-    '- FINDINGS: each item the regex detector flagged as PII.',
-    '',
-    'YOUR JOB',
-    'For each finding, decide if it is genuinely PII in this context. Also identify any PII the detector MISSED.',
-    '',
-    'OUTPUT FORMAT — a single JSON object, nothing else:',
-    '{"missed":[{"value":"...","label":"NAME","confidence":0.9}],',
-    ' "false_positives":[{"value":"...","label":"...","confidence":0.9,"reason":"..."}]}',
-    '',
-    'EXAMPLE 1 — auditor adds a missed name',
-    'Text: "Hi, I\'m Marcus and my email is marcus@acme.com"',
-    'Findings:\n1. EMAIL="marcus@acme.com"',
-    'Output: {"missed":[{"value":"Marcus","label":"NAME","confidence":0.95}],"false_positives":[]}',
-    '',
-    'EXAMPLE 2 — auditor catches a false positive',
-    'Text: "Use the test card 4111 1111 1111 1111 in staging (it is a documented placeholder)."',
-    'Findings:\n1. CC="4111 1111 1111 1111"',
-    'Output: {"missed":[],"false_positives":[{"value":"4111 1111 1111 1111","label":"CC","confidence":0.9,"reason":"documented test/placeholder card"}]}',
-    '',
-    'EXAMPLE 3 — auditor adds a name AND releases a private IP',
-    'Text: "Customer Anna Lee\'s laptop has internal IP 192.168.1.42 (LAN-only)."',
-    'Findings:\n1. IPV4="192.168.1.42"',
-    'Output: {"missed":[{"value":"Anna Lee","label":"NAME","confidence":0.95}],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.85,"reason":"private LAN address, not personal data"}]}',
-    '',
-    'RULES',
-    `- Only emit items where confidence >= ${minConfidence}.`,
-    '- "value" must be an EXACT substring that literally appears in the text. Do not invent.',
-    '- NEVER emit token literals (anything matching [[LABEL_N]]).',
-    '- For false_positives, prefer high confidence (>= 0.85). When in doubt, leave it redacted.',
-    '- Real secrets/keys/credit-card-numbers/SSNs are almost always real even if they look like placeholders. Be conservative.',
-    '- If everything looks right and nothing is missed, output {"missed":[],"false_positives":[]}.',
-    '- Output the JSON and stop. No commentary.'
+    'Audit PII redactions. Return JSON only.',
+    `Labels: ${labels.join(', ')}.`,
+    'Task: find missed PII and obvious regex false positives.',
+    `Only include confidence >= ${minConfidence}. Exact substrings only. Never emit [[TOKENS]].`,
+    'Be conservative: when unsure, leave redacted.',
+    'Shape: {"missed":[{"value":"Marcus","label":"NAME","confidence":0.95}],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.9,"reason":"private LAN"}]}',
+    'Ex: Text "Marcus at marcus@acme.com" Findings 1. EMAIL="marcus@acme.com" -> {"missed":[{"value":"Marcus","label":"NAME","confidence":0.95}],"false_positives":[]}',
+    'Ex: Text "Internal IP 192.168.1.42" Findings 1. IPV4="192.168.1.42" -> {"missed":[],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.9,"reason":"private LAN"}]}'
   ].join('\n');
 
   return {
     system,
-    user: `Text: ${JSON.stringify(originalText)}\nFindings:\n${findings}\nOutput:`
+    user: `Text: ${JSON.stringify(textForPrompt)}\nFindings:\n${findings}\nJSON:`
   };
 }
 
