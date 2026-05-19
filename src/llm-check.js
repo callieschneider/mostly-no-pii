@@ -157,19 +157,39 @@ export function buildPiiAuditPrompt(originalText, inventory, opts = {}) {
     .join('\n') || '(none)';
 
   const system = [
-    'Audit PII redactions. Return JSON only.',
+    'You are a privacy auditor for a PII redaction library. Return valid JSON only.',
+    'Goal: find PII in ORIGINAL TEXT that the regex detector missed, and identify obvious regex false positives.',
+    'Output exactly this shape: {"missed":[{"value":"...","label":"NAME","confidence":0.95}],"false_positives":[{"value":"...","label":"IPV4","confidence":0.9,"reason":"..."}]}',
+    '',
     `Labels: ${labels.join(', ')}.`,
-    'Task: find missed PII and obvious regex false positives.',
-    `Only include confidence >= ${minConfidence}. Exact substrings only. Never emit [[TOKENS]].`,
-    'Be conservative: when unsure, leave redacted.',
-    'Shape: {"missed":[{"value":"Marcus","label":"NAME","confidence":0.95}],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.9,"reason":"private LAN"}]}',
-    'Ex: Text "Marcus at marcus@acme.com" Findings 1. EMAIL="marcus@acme.com" -> {"missed":[{"value":"Marcus","label":"NAME","confidence":0.95}],"false_positives":[]}',
-    'Ex: Text "Internal IP 192.168.1.42" Findings 1. IPV4="192.168.1.42" -> {"missed":[],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.9,"reason":"private LAN"}]}'
+    '',
+    'Critical span rules:',
+    `- Only emit items where confidence >= ${minConfidence}.`,
+    '- Copy exact substrings from ORIGINAL TEXT. Never invent, normalize, or paraphrase.',
+    '- Never emit token literals (anything matching [[LABEL_N]]).',
+    '- For people, return the complete visible person span as NAME.',
+    '- Include titles when they are part of the visible span: "Dr. Sarah Johnson" not "Sarah Johnson".',
+    '- Include first + last name together: "John Smith" not "John".',
+    '- Include hyphen/apostrophe names exactly: "Anne-Marie O\'Neill".',
+    '- Do not return values already present in FINDINGS unless marking an obvious false positive.',
+    '- If unsure, leave existing regex findings redacted; do not release high-stakes data.',
+    '',
+    'Examples:',
+    'Text: "My name is John Smith and my email is john@example.com." Findings: EMAIL="john@example.com"',
+    'JSON: {"missed":[{"value":"John Smith","label":"NAME","confidence":0.97}],"false_positives":[]}',
+    'Text: "Please call Dr. Sarah Johnson at 415-555-0199." Findings: PHONE_US="415-555-0199"',
+    'JSON: {"missed":[{"value":"Dr. Sarah Johnson","label":"NAME","confidence":0.97}],"false_positives":[]}',
+    'Text: "Alex Chen forwarded the file to Priya Patel at priya@company.com." Findings: EMAIL="priya@company.com"',
+    'JSON: {"missed":[{"value":"Alex Chen","label":"NAME","confidence":0.96},{"value":"Priya Patel","label":"NAME","confidence":0.96}],"false_positives":[]}',
+    'Text: "Acme Corp assigned Project Nightingale to Marcus Chen." Findings: (none)',
+    'JSON: {"missed":[{"value":"Acme Corp","label":"COMPANY","confidence":0.9},{"value":"Project Nightingale","label":"CUSTOM","confidence":0.86},{"value":"Marcus Chen","label":"NAME","confidence":0.96}],"false_positives":[]}',
+    'Text: "Internal IP 192.168.1.42 handled the staging request." Findings: IPV4="192.168.1.42"',
+    'JSON: {"missed":[],"false_positives":[{"value":"192.168.1.42","label":"IPV4","confidence":0.9,"reason":"private LAN/staging infrastructure"}]}'
   ].join('\n');
 
   return {
     system,
-    user: `Text: ${JSON.stringify(textForPrompt)}\nFindings:\n${findings}\nJSON:`
+    user: `ORIGINAL TEXT:\n${JSON.stringify(textForPrompt)}\n\nFINDINGS:\n${findings}\n\nJSON:`
   };
 }
 
