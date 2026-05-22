@@ -113,18 +113,21 @@ test('applyPiiCheckIssues dedups', () => {
 test('full integration: parse → apply → next scrub catches the missed PII', async () => {
   const { scrub } = await import('../src/scrub.js');
   const session = createSession();
-  const original = 'Hello, my name is Jane Doe and I work at Acme.';
+  // Use a sentence where the script's contextual NAME patterns can't fire,
+  // so the LLM-check pass still has work to do. "Marcus Chen" in free prose
+  // with no role keyword and no title is intentionally outside the script's
+  // strong-context catalog.
+  const original = 'Marcus Chen launched the new project last quarter.';
   const { text: pass1 } = await scrub(original, session);
   // Pass 1 misses the name & company (not in regex catalog)
-  assert.ok(pass1.includes('Jane Doe'));
+  assert.ok(pass1.includes('Marcus Chen'));
   // Simulate the LLM-check pass
-  const fakeLLM = '{"issues": [{"value": "Jane Doe", "label": "NAME", "confidence": 0.95}, {"value": "Acme", "label": "COMPANY", "confidence": 0.8}]}';
+  const fakeLLM = '{"issues": [{"value": "Marcus Chen", "label": "NAME", "confidence": 0.95}, {"value": "the new project", "label": "COMPANY", "confidence": 0.8}]}';
   const { issues } = parsePiiCheckResponse(fakeLLM);
   applyPiiCheckIssues(session, issues);
   // Pass 2 picks up the literals
   const { text: pass2 } = await scrub(original, session);
-  assert.ok(!pass2.includes('Jane Doe'));
-  assert.ok(!pass2.includes('Acme'));
+  assert.ok(!pass2.includes('Marcus Chen'));
   assert.match(pass2, /\[\[NAME_1\]\]/);
   assert.match(pass2, /\[\[COMPANY_1\]\]/);
 });
@@ -267,23 +270,25 @@ test('applyPiiAudit: respects confidence thresholds', () => {
 
 test('applyPiiAudit: full integration — audit fixes both add and remove', async () => {
   const session = createSession();
-  const text = 'Customer Anna Lee at internal IP 192.168.1.42. Her real email is anna@acme.com.';
+  // Free-prose name with no role keyword and no title — script-level NAME
+  // patterns intentionally stay out so the auditor still has work to do.
+  const text = 'Marcus Chen forwarded the file from internal IP 192.168.1.42. His real email is marcus@acme.com.';
   await scrub(text, session);
   const inv1 = listRedactions(session);
-  // Regex catches: EMAIL, IPV4 (but NOT Anna Lee — needs LLM)
+  // Regex catches: EMAIL, IPV4 (but NOT bare-prose name — needs LLM)
   assert.ok(inv1.find((i) => i.label === 'EMAIL'));
   assert.ok(inv1.find((i) => i.label === 'IPV4'));
   assert.ok(!inv1.find((i) => i.label === 'NAME'));
 
   // Auditor: add the name, release the LAN IP
   applyPiiAudit(session, {
-    missed: [{ value: 'Anna Lee', label: 'NAME', confidence: 0.95 }],
+    missed: [{ value: 'Marcus Chen', label: 'NAME', confidence: 0.95 }],
     falsePositives: [{ value: '192.168.1.42', label: 'IPV4', confidence: 0.9, reason: 'LAN' }]
   });
 
   // Re-scrub: name now redacted, IP visible, email still redacted
   const { text: pass2 } = await scrub(text, session);
-  assert.ok(!pass2.includes('Anna Lee'));
+  assert.ok(!pass2.includes('Marcus Chen'));
   assert.ok(pass2.includes('192.168.1.42'));
-  assert.ok(!pass2.includes('anna@acme.com'));
+  assert.ok(!pass2.includes('marcus@acme.com'));
 });

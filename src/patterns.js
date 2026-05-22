@@ -123,9 +123,114 @@ export function validDob(dob) {
 // Helpers used by fake() functions
 // ---------------------------------------------------------------------------
 
+import { pickAlternateName, buildNameReferenceForms } from './names-table.js';
+
 function pad(n, width) {
   const s = String(n);
   return s.length >= width ? s : '0'.repeat(width - s.length) + s;
+}
+
+// ---------------------------------------------------------------------------
+// NAME pattern helpers
+// ---------------------------------------------------------------------------
+//
+// Script-level name detection is intentionally narrow: it fires only in
+// strong contexts (chat speaker labels, email headers, role keywords,
+// explicit titles, introduction phrases). General prose names are left for
+// the LLM audit layer.
+//
+// The validator rejects matches whose any token is in COMMON_NON_NAME_WORDS
+// to suppress weekday/month/role-noise false positives.
+
+const NAME_TITLES_RE = /^(?:Dr|Mr|Mrs|Ms|Prof|Sir|Madam|Mx)\.?\s+/;
+
+// Words that look name-shaped but are almost never real person-name PII.
+// Used by isLikelyName() to reject matches like "Monday", "Customer Service".
+export const COMMON_NON_NAME_WORDS = new Set([
+  // weekdays
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun',
+  // months
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+  // log / note prefixes
+  'note', 'notes', 'todo', 'fixme', 'warning', 'warn', 'error', 'err',
+  'info', 'debug', 'critical', 'important', 'urgent', 'update', 'updates',
+  'reminder', 'attention', 'caution', 'alert', 'tip', 'pro', 'fyi', 'psa',
+  // common section / topic words
+  'project', 'projects', 'task', 'tasks', 'meeting', 'call', 'standup', 'review',
+  'demo', 'introduction', 'summary', 'overview', 'conclusion', 'background',
+  'objective', 'objectives', 'goal', 'goals', 'agenda', 'minutes', 'action',
+  'actions', 'next', 'previous', 'today', 'tomorrow', 'yesterday',
+  'subject', 'topic', 'context', 'reference', 'description', 'status',
+  'priority', 'category', 'tags', 'header', 'footer', 'body', 'message',
+  'response', 'request', 'reply', 'forward', 'forwarded', 'original',
+  'sent', 'sending', 'received', 'reading',
+  // generic roles / org words
+  'system', 'app', 'agent', 'bot', 'admin', 'user', 'users', 'guest',
+  'visitor', 'customer', 'customers', 'client', 'clients', 'patient',
+  'patients', 'caller', 'callers', 'contact', 'contacts', 'manager',
+  'managers', 'employee', 'employees', 'team', 'teams', 'group', 'groups',
+  'support', 'help', 'service', 'services', 'sales', 'marketing',
+  'engineering', 'finance', 'legal', 'compliance', 'department',
+  'departments', 'division', 'divisions', 'office', 'offices', 'branch',
+  'branches', 'staff', 'personnel', 'consultant', 'consultants', 'partner',
+  'partners', 'vendor', 'vendors', 'contractor', 'contractors',
+  // generic conversation greetings
+  'dear', 'hi', 'hello', 'hey', 'greetings', 'thanks', 'thank',
+  'regards', 'sincerely', 'best', 'cheers', 'kind', 'kindly',
+  // companies / products that often look like names
+  'acme', 'globex',
+  // browsers / OSes
+  'chrome', 'firefox', 'safari', 'edge', 'opera',
+  'windows', 'linux', 'macos', 'mac', 'android', 'ios', 'unix',
+  // weekday-like and seasonal
+  'spring', 'summer', 'autumn', 'fall', 'winter',
+  // generic descriptors that look like names when capitalized
+  'true', 'false', 'null', 'none', 'undefined', 'unknown', 'other',
+  'misc', 'general', 'public', 'private', 'internal', 'external',
+  'open', 'closed', 'done', 'pending', 'resolved', 'open',
+  // names of things commonly capitalized
+  'english', 'french', 'spanish', 'german', 'italian', 'chinese',
+  'japanese', 'korean', 'russian', 'arabic',
+  // sentence openers
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'we', 'they', 'you',
+  'when', 'where', 'why', 'how', 'what', 'which', 'who', 'whose'
+]);
+
+// Reject matches that look like person names but are likely false positives.
+// `value` may include a title prefix ("Dr. Sarah Johnson"); we strip it before
+// checking individual tokens.
+export function isLikelyName(value) {
+  if (typeof value !== 'string' || value.length < 2) return false;
+  const stripped = value.replace(NAME_TITLES_RE, '').trim();
+  if (!stripped) return false;
+  const tokens = stripped.split(/[ \t]+/);
+  if (tokens.length === 0) return false;
+  for (const token of tokens) {
+    const lower = token.toLowerCase().replace(/[^a-z]/g, '');
+    if (!lower) continue;
+    if (COMMON_NON_NAME_WORDS.has(lower)) return false;
+  }
+  return true;
+}
+
+// Realistic-mode fake for NAME. Uses the shipped names table; falls back to
+// phonetic transform inside pickAlternateName when a name isn't in the table.
+async function nameFake(value, { nameTable, counter }) {
+  if (typeof value !== 'string' || !value) return null;
+  const titleMatch = value.match(NAME_TITLES_RE);
+  const title = titleMatch ? titleMatch[0] : '';
+  const nameOnly = titleMatch ? value.slice(title.length) : value;
+  const table = nameTable ?? null;
+  const alt = pickAlternateName(nameOnly, table, counter);
+  if (!alt) return null;
+  return (title ? title : '') + alt;
+}
+
+function nameRefForms(realFull, fakeFull) {
+  return buildNameReferenceForms(realFull, fakeFull);
 }
 
 // ---------------------------------------------------------------------------
@@ -608,5 +713,158 @@ export const DEFAULT_PATTERNS = [
     validate: (v) => validDob(v),
     fake: () => '01/01/1970',
     description: 'Date of birth (MM/DD/YYYY, MM-DD-YYYY, YYYY-MM-DD)'
-  }
+  },
+
+  // -------------------- names (script-level, narrow contexts) --------------------
+  //
+  // All NAME patterns share the same `label: 'NAME'` so users see one
+  // category in the redaction inventory. Five overlapping patterns, ordered
+  // by precision (most-specific first), let the right one fire on the right
+  // context without producing competing partial matches.
+  //
+  // What's INTENTIONALLY skipped at the script layer:
+  //   - bare first names in free prose ("Sarah is on call")
+  //   - bare full names with no context ("Marcus Chen sent the notes")
+  //   - companies / projects / codenames
+  // Those go to the LLM audit layer.
+  //
+  // NAME_TOKEN_SRC explained:
+  //   A "word" is either:
+  //     - [A-Z][a-z]+(?:[A-Z][a-z]+)*   — covers John, McDonald
+  //     - [A-Z](?=[-'\u2019])           — covers the leading "O" of "O'Brien"
+  //   Words can be chained by hyphen/apostrophe: "Anne-Marie", "O'Brien", "D'Angelo".
+  ...buildNamePatterns()
 ];
+
+function buildNamePatterns() {
+  const word = "[A-Z][a-z]+(?:[A-Z][a-z]+)*";
+  const initial = "[A-Z](?=[-'\\u2019])";
+  // One full name-token, possibly hyphen/apostrophe-compounded
+  const NAME_TOKEN = `(?:${word}|${initial})(?:[-'\\u2019]${word})*`;
+  const TITLE = "(?:Dr|Mr|Mrs|Ms|Prof|Sir|Madam|Mx)\\.?[ \\t]+";
+  // The leading optional title plus 1-4 name-tokens. Inner initials like "J."
+  // are accepted as middle-name placeholders.
+  const NAME_PHRASE = `(?:${TITLE})?${NAME_TOKEN}(?:[ \\t]+(?:[A-Z]\\.|${NAME_TOKEN})){0,3}`;
+  // Suffix slot (III/II/IV/Jr/Sr). Longer alternatives must come first or
+  // the alternation will match "II" inside "III" and leave a stray "I".
+  const SUFFIX = "(?:[ \\t]+(?:III|II|IV|Jr|Sr)\\.?)?";
+
+  const ROLE_KEYWORDS_FULL = [
+    "[Pp]atient", "[Cc]ustomer", "[Cc]aller", "[Cc]lient", "[Cc]omplainant",
+    "[Dd]efendant", "[Pp]laintiff", "[Ww]itness", "[Cc]laimant",
+    "[Pp]olicyholder", "[Pp]rospect", "[Bb]uyer", "[Ss]eller", "[Tt]enant",
+    "[Ll]andlord", "[Vv]endor", "[Cc]ontractor", "[Ee]mployee", "[Aa]ttendee",
+    "[Vv]isitor", "[Ss]tudent", "[Pp]rofessor", "[Dd]octor", "[Nn]urse",
+    "[Tt]herapist", "[Ll]awyer", "[Aa]ttorney", "[Pp]aralegal",
+    "[Aa]ccount[ \\t]+holder", "[Aa]ccount[ \\t]+manager",
+    "[Pp]rimary[ \\t]+contact", "[Mm]ain[ \\t]+contact",
+    "[Ss]poke[ \\t]+(?:with|to)", "[Tt]alked[ \\t]+(?:with|to)",
+    "[Mm]et[ \\t]+with", "[Mm]eeting[ \\t]+with", "[Cc]hatted[ \\t]+with",
+    "[Cc]oordinated[ \\t]+with", "[Ee]mailed", "[Ee]\\-?mailed", "[Cc]alled",
+    "[Tt]exted", "[Mm]essaged", "[Cc]ontacted", "[Hh]ired", "[Ff]ired",
+    "[Ii]nterviewed", "[Rr]eviewed[ \\t]+by", "[Aa]pproved[ \\t]+by",
+    "[Ss]igned[ \\t]+(?:by|off[ \\t]+by)", "[Ss]ent[ \\t]+(?:by|to)",
+    "[Rr]eceived[ \\t]+from", "[Ff]orwarded[ \\t]+(?:to|by|from)",
+    "[Aa]ssigned[ \\t]+to", "[Aa]ttn:", "[Rr]e:", "[Dd]ear",
+    "[Hh]ello", "[Hh]ey", "[Mm]y[ \\t]+name[ \\t]+is", "[Tt]his[ \\t]+is",
+    "[Ii][ \\t]+am", "[Ii]\\u2019m",
+    "[Tt]he[ \\t]+(?:customer|patient|caller|client|contact|agent|user|complainant|defendant|plaintiff|witness)",
+    "[Nn]ame[ \\t]*:", "[Nn]ame[ \\t]+is", "[Ii]t[ \\t]+was",
+    "[Cc]ourtesy[ \\t]+of"
+  ].join("|");
+
+  const ROLE_KEYWORDS_FIRST = [
+    "[Ss]poke[ \\t]+(?:with|to)", "[Tt]alked[ \\t]+(?:with|to)",
+    "[Cc]alled", "[Tt]exted", "[Mm]essaged", "[Cc]ontacted",
+    "[Ee]mailed", "[Ee]\\-?mailed", "[Mm]et[ \\t]+with",
+    "[Mm]eeting[ \\t]+with", "[Ii]nterviewed",
+    "[Ff]orwarded[ \\t]+(?:to|by|from)", "[Ss]igned[ \\t]+by",
+    "[Ss]ent[ \\t]+(?:by|to)", "[Rr]eceived[ \\t]+from",
+    "[Aa]ssigned[ \\t]+to", "[Ff]rom", "[Dd]ear", "[Hh]ey", "[Hh]ello",
+    "[Aa]ttn:", "[Cc]ourtesy[ \\t]+of",
+    "[Mm]y[ \\t]+name[ \\t]+is", "[Tt]his[ \\t]+is", "[Ii][ \\t]+am"
+  ].join("|");
+
+  const HEADER_KEYS = "(?:From|To|Cc|CC|Bcc|BCC|Reply-To|Sender|Recipient)";
+
+  // Timestamp marker that disambiguates chat speaker labels.
+  const TIMESTAMP = "[ \\t]*[\\[\\(]?[ \\t]*\\d{1,2}[:.]\\d{2}(?:[ \\t]*[AaPp][Mm]?)?[ \\t]*[\\]\\)]?[ \\t]*[:\\-\\u2013\\u2014]";
+
+  return [
+    {
+      label: 'NAME',
+      // Email-style headers: "From: John Smith <john@x.com>", "To: Dr. Jane Doe"
+      // The line-start + header keyword is the strongest possible context.
+      regex: new RegExp(
+        `(?<=(?:^|[\\r\\n])[ \\t]*${HEADER_KEYS}[ \\t]*:[ \\t]+)${NAME_PHRASE}(?=[ \\t]*(?:<|$|[\\r\\n,;]))`,
+        'gm'
+      ),
+      category: 'names',
+      priority: 70,
+      validate: (v) => isLikelyName(v),
+      fake: nameFake,
+      referenceForms: nameRefForms,
+      description: 'Person name in email-style header (From:/To:/CC:/etc.)'
+    },
+    {
+      label: 'NAME',
+      // Chat speaker with timestamp on same line:
+      //   "Amanda [10:32 AM]: text", "Dr. Sarah Johnson [10:33 AM]: text"
+      regex: new RegExp(
+        `(?<=(?:^|[\\r\\n])[ \\t]*)${NAME_PHRASE}(?=${TIMESTAMP})`,
+        'gm'
+      ),
+      category: 'names',
+      priority: 71,
+      validate: (v) => isLikelyName(v),
+      fake: nameFake,
+      referenceForms: nameRefForms,
+      description: 'Person name as chat speaker label (with timestamp)'
+    },
+    {
+      label: 'NAME',
+      // Titled name anywhere: "Dr. Sarah Johnson", "Mrs. Anne-Marie O'Neill".
+      regex: new RegExp(
+        `\\b(?:Dr|Mr|Mrs|Ms|Prof|Sir|Madam|Mx)\\.?[ \\t]+${NAME_TOKEN}(?:[ \\t]+(?:[A-Z]\\.|${NAME_TOKEN})){0,2}\\b`,
+        'g'
+      ),
+      category: 'names',
+      priority: 72,
+      validate: (v) => isLikelyName(v),
+      fake: nameFake,
+      referenceForms: nameRefForms,
+      description: 'Titled person name (Dr. / Mr. / Mrs. / Ms. / Prof. / etc.)'
+    },
+    {
+      label: 'NAME',
+      // Full name (>=2 tokens, up to 4) preceded by a strong role/relationship
+      // keyword. The extra trailing tokens cover middle initials, multi-word
+      // surnames ("Van Damme"), and suffixed names ("Robert Lee Jr.").
+      regex: new RegExp(
+        `(?<=\\b(?:${ROLE_KEYWORDS_FULL})[ \\t]+)(?:${TITLE})?${NAME_TOKEN}(?:[ \\t]+(?:[A-Z]\\.|${NAME_TOKEN})){1,3}${SUFFIX}`,
+        'g'
+      ),
+      category: 'names',
+      priority: 73,
+      validate: (v) => isLikelyName(v),
+      fake: nameFake,
+      referenceForms: nameRefForms,
+      description: 'Full name preceded by a role / relationship keyword'
+    },
+    {
+      label: 'NAME',
+      // Single first-name after a high-confidence conversational verb.
+      //   "spoke with Amanda", "called Justin", "from Sarah", "by Maria"
+      regex: new RegExp(
+        `(?<=\\b(?:${ROLE_KEYWORDS_FIRST})[ \\t]+)(?:${TITLE})?${NAME_TOKEN}(?=[ \\t]*(?:[.,;:!?\\u2014\\u2013\\-]|[\\r\\n]|$| at | on | yesterday| today| tomorrow| about))`,
+        'g'
+      ),
+      category: 'names',
+      priority: 74,
+      validate: (v) => isLikelyName(v),
+      fake: nameFake,
+      referenceForms: nameRefForms,
+      description: 'Single first-name after high-confidence conversational verb'
+    }
+  ];
+}

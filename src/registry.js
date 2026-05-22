@@ -10,7 +10,7 @@ const _custom = new Map();
 const LABEL_RE = /^[A-Z][A-Z0-9_]*$/;
 const VALID_CATEGORIES = new Set([
   'secrets', 'contact', 'financial', 'identifiers',
-  'location', 'network', 'custom'
+  'location', 'network', 'names', 'custom'
 ]);
 
 function validateEntry(entry) {
